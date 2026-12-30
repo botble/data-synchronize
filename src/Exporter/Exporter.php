@@ -7,6 +7,7 @@ use Botble\Base\Facades\BaseHelper;
 use Botble\Base\Supports\Helper;
 use Botble\DataSynchronize\Concerns\Exporter\HasEmptyState;
 use Botble\DataSynchronize\Enums\ExportColumnType;
+use Botble\DataSynchronize\Supports\SpreadsheetFormula;
 use Carbon\Carbon;
 use DateTimeInterface;
 use Illuminate\Contracts\View\View;
@@ -15,20 +16,26 @@ use Illuminate\Support\Str;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithColumnFormatting;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
+use Maatwebsite\Excel\DefaultValueBinder;
 use Maatwebsite\Excel\Events\AfterSheet;
 use Maatwebsite\Excel\Excel;
 use Maatwebsite\Excel\Facades\Excel as ExcelFacade;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
+use PhpOffice\PhpSpreadsheet\Cell\IValueBinder;
 use PhpOffice\PhpSpreadsheet\Shared\Date;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
+use Stringable;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Throwable;
 
-abstract class Exporter implements FromCollection, ShouldAutoSize, WithColumnFormatting, WithEvents, WithHeadings, WithMapping
+abstract class Exporter implements FromCollection, ShouldAutoSize, WithColumnFormatting, WithCustomValueBinder, WithEvents, WithHeadings, WithMapping
 {
     use HasEmptyState;
 
@@ -41,6 +48,8 @@ abstract class Exporter implements FromCollection, ShouldAutoSize, WithColumnFor
     protected bool $optimizeMemory = true;
 
     protected int $memoryCheckInterval = 1000;
+
+    protected ?IValueBinder $defaultValueBinder = null;
 
     /**
      * @return \Botble\DataSynchronize\Exporter\ExportColumn[]
@@ -105,6 +114,27 @@ abstract class Exporter implements FromCollection, ShouldAutoSize, WithColumnFor
                 default => $value,
             };
         }, $this->getAcceptedColumns());
+    }
+
+    /**
+     * Every cell passes here, also those of exporters with their own map().
+     */
+    public function bindValue(Cell $cell, mixed $value): bool
+    {
+        if (is_string($value) || $value instanceof Stringable) {
+            $text = SpreadsheetFormula::neutralize((string) $value);
+
+            // Written as text: as a number, a phone would lose its plus sign.
+            if ($text !== (string) $value || str_starts_with($text, '+')) {
+                $cell->setValueExplicit($text, DataType::TYPE_STRING);
+
+                return true;
+            }
+        }
+
+        $this->defaultValueBinder ??= app(config('excel.value_binder.default', DefaultValueBinder::class));
+
+        return $this->defaultValueBinder->bindValue($cell, $value);
     }
 
     /**

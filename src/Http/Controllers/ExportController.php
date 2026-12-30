@@ -9,6 +9,7 @@ use Botble\Base\Supports\Breadcrumb;
 use Botble\DataSynchronize\Exporter\ExportColumn;
 use Botble\DataSynchronize\Exporter\Exporter;
 use Botble\DataSynchronize\Http\Requests\ExportRequest;
+use Botble\DataSynchronize\Supports\SpreadsheetFormula;
 use DateTimeInterface;
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Support\Arr;
@@ -170,8 +171,9 @@ abstract class ExportController extends BaseController
             // UTF-8 BOM so Excel opens the file with the right encoding.
             fwrite($handle, chr(0xEF) . chr(0xBB) . chr(0xBF));
 
-            // Explicit escape: PHP 8.4+ deprecates relying on the default value.
-            fputcsv($handle, array_map(fn (ExportColumn $column) => $column->getLabel(), $columns), escape: '\\');
+            // No escape character: spreadsheet apps know none, so a backslash before a quote would let a value
+            // end its own field and start a formula in the next one.
+            fputcsv($handle, array_map(fn (ExportColumn $column) => SpreadsheetFormula::neutralize($column->getLabel()), $columns), escape: '');
 
             $written = 0;
 
@@ -181,7 +183,7 @@ abstract class ExportController extends BaseController
                 fputcsv($handle, array_map(
                     fn (ExportColumn $column) => $this->formatStreamedValue(Arr::get($row, $column->getName())),
                     $columns
-                ), escape: '\\');
+                ), escape: '');
 
                 if (++$written % 1000 === 0) {
                     flush();
@@ -206,7 +208,11 @@ abstract class ExportController extends BaseController
      */
     protected function formatStreamedValue(mixed $value): string
     {
-        return match (true) {
+        if (is_int($value) || is_float($value)) {
+            return (string) $value;
+        }
+
+        return SpreadsheetFormula::neutralize(match (true) {
             $value === null, $value === false => '',
             $value === true => '1',
             $value instanceof BackedEnum => (string) $value->value,
@@ -214,7 +220,7 @@ abstract class ExportController extends BaseController
             is_array($value) => implode(',', $value),
             $value instanceof Arrayable => implode(',', $value->toArray()),
             default => (string) $value,
-        };
+        });
     }
 
     protected function streamExport(Exporter $exporter, ExportRequest $request): StreamedResponse

@@ -9,6 +9,7 @@ use Botble\DataSynchronize\Contracts\Importer\WithMapping;
 use Botble\DataSynchronize\DataTransferObjects\ChunkImportResponse;
 use Botble\DataSynchronize\DataTransferObjects\ChunkValidateResponse;
 use Botble\DataSynchronize\Exporter\ExampleExporter;
+use Botble\DataSynchronize\Supports\SpreadsheetFormula;
 use Botble\Media\Facades\RvMedia;
 use Illuminate\Contracts\Filesystem\FileNotFoundException;
 use Illuminate\Contracts\Filesystem\Filesystem;
@@ -267,7 +268,10 @@ abstract class Importer
             $reader->take($limit);
         }
 
-        return $reader->getRows();
+        return $reader->getRows()->map(fn (array $row) => array_map(
+            fn (mixed $value) => is_string($value) ? SpreadsheetFormula::restore($value) : $value,
+            $row
+        ));
     }
 
     public function transformRows(array $rows): array

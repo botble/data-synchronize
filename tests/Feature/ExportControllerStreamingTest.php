@@ -8,8 +8,10 @@ use Botble\DataSynchronize\Exporter\ExportCounter;
 use Botble\DataSynchronize\Exporter\Exporter;
 use Botble\DataSynchronize\Http\Controllers\ExportController;
 use Botble\DataSynchronize\Http\Requests\ExportRequest;
+use Botble\DataSynchronize\Importer\Importer;
 use Generator;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Tests\TestCase;
 
@@ -88,6 +90,29 @@ class ExportControllerStreamingTest extends TestCase
 
         // null and false become empty, true becomes 1, arrays and Arrayables join on commas.
         $this->assertSame(',,1,"a,b","c,d","2026-08-24 10:00:00"', $rows[1]);
+    }
+
+    public function test_streaming_does_not_write_visitor_text_as_a_formula(): void
+    {
+        $rows = $this->rows($this->export(new FormulaStreamingExporter(), ['format' => 'csv', 'use_streaming' => 1]));
+
+        $this->assertSame("-5,'=1+1,'@cmd", $rows[1]);
+        $this->assertSame('6,"x\"",=1+1,""",', $rows[2]);
+    }
+
+    public function test_a_streamed_file_imports_back_unchanged(): void
+    {
+        config(['packages.data-synchronize.data-synchronize.storage.disk' => 'local']);
+        Storage::fake('local');
+
+        Storage::disk('local')->put(
+            config('packages.data-synchronize.data-synchronize.storage.path') . '/streamed.csv',
+            $this->body($this->export(new BackslashStreamingExporter(), ['format' => 'csv', 'use_streaming' => 1]))
+        );
+
+        $rows = (new StreamedFileImporter())->getRowsByOffset('streamed.csv');
+
+        $this->assertSame(BackslashStreamingExporter::NAMES, array_column($rows, 'full_name'));
     }
 
     public function test_streaming_is_skipped_for_spreadsheet_formats(): void
@@ -171,6 +196,58 @@ class StreamingProbeExporter extends Exporter
     {
         yield ['id' => 1, 'name' => 'Ann', 'active' => true];
         yield ['id' => 2, 'name' => 'Bob', 'active' => false];
+    }
+}
+
+class FormulaStreamingExporter extends StreamingProbeExporter
+{
+    public function streamingGenerator(): Generator
+    {
+        yield ['id' => -5, 'name' => '=1+1', 'active' => ['@cmd']];
+        yield ['id' => 6, 'name' => 'x\",=1+1,"', 'active' => null];
+    }
+}
+
+class BackslashStreamingExporter extends StreamingProbeExporter
+{
+    public const NAMES = [
+        'x\",=1+1,"',
+        'C:\Users\Ada\\',
+        '\\',
+        '\"quoted\"',
+        'say "hi", twice',
+        '=A1&"\"',
+        "two\\\nlines",
+    ];
+
+    public function streamingGenerator(): Generator
+    {
+        foreach (self::NAMES as $id => $name) {
+            yield ['id' => $id, 'name' => $name, 'active' => true];
+        }
+    }
+}
+
+class StreamedFileImporter extends Importer
+{
+    public function columns(): array
+    {
+        return [];
+    }
+
+    public function getValidateUrl(): string
+    {
+        return '';
+    }
+
+    public function getImportUrl(): string
+    {
+        return '';
+    }
+
+    public function handle(array $data): int
+    {
+        return count($data);
     }
 }
 
